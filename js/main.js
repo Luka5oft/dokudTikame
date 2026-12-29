@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { connect, ONLINE } from './net.js';
-import { buildWorld, makeFigure, PLATFORMS, GOAL } from './world.js';
+import { buildWorld, makeFigure } from './world.js';
+import * as L from './level.js';
 import { step } from './physics.js';
 
 const $ = (id) => document.getElementById(id);
@@ -28,6 +29,8 @@ async function start(room, role) {
   const id = crypto.randomUUID();
   let peer = null; // { id, role, target, figure, seen }
   let scene;
+  // stav mechanismů: čas a zmražení plošiny řídí Kotva, most spouští Jiskra
+  const world = { t: 0, frozen: 0, pause: 0, bridge: false };
 
   const net = await connect(room, (m) => {
     if (!scene || (peer && peer.id !== m.id)) return; // třetí hráč se ignoruje
@@ -38,6 +41,8 @@ async function start(room, role) {
       scene.add(peer.figure);
     }
     peer.target = m;
+    if (m.bridge) world.bridge = true;
+    if (role !== 'kotva' && m.role === 'kotva') { world.t = m.t; world.frozen = m.frozen; }
     peer.seen = performance.now();
   });
 
@@ -57,11 +62,12 @@ async function start(room, role) {
 
   const spawn = { x: role === 'kotva' ? -1.5 : 1.5, y: 0, z: 2, vy: 0, ground: true };
   const me = { ...spawn, ry: Math.PI };
+  let respawn = spawn, doorOpen = false, ability = false;
   const figure = makeFigure(role);
   scene.add(figure);
 
   const keys = new Set();
-  addEventListener('keydown', (ev) => { keys.add(ev.code); if (ev.code === 'Space') ev.preventDefault(); });
+  addEventListener('keydown', (ev) => { keys.add(ev.code); if (!ev.repeat && (ev.code === 'KeyE' || ev.code.startsWith('Shift'))) ability = true; if (ev.code === 'Space') ev.preventDefault(); });
   addEventListener('keyup', (ev) => keys.delete(ev.code));
   addEventListener('blur', () => keys.clear());
   let yaw = 0, pitch = 0.4, drag = false;
@@ -84,28 +90,53 @@ async function start(room, role) {
       jump: keys.has('Space'),
     };
     if (input.x || input.z) me.ry = Math.atan2(input.x, input.z);
-    step(me, input, PLATFORMS, dt);
-    if (me.y < -15) Object.assign(me, spawn);
+
+    world.frozen = Math.max(0, world.frozen - dt);
+    world.pause = world.frozen > 0 ? L.FREEZE_PAUSE : Math.max(0, world.pause - dt);
+    if (world.frozen === 0) world.t += dt;
+    const stone = { ...L.STONE, x: L.stoneX(world.t) };
+
+    if (ability && role === 'kotva' && world.pause === 0 &&
+        Math.hypot(me.x - L.STONE.x, me.z - L.STONE.z) < L.FREEZE_RANGE) world.frozen = L.FREEZE_TIME;
+    input.dash = ability && role === 'jiskra';
+    ability = false;
+
+    // dveře se nezavřou, dokud v nich někdo stojí
+    const players = peer ? [me, peer.target] : [me];
+    doorOpen = players.some(L.onPlate) ||
+      (doorOpen && players.some((p) => Math.abs(p.z - L.DOOR.z) < L.DOOR.d / 2 + 0.4));
+
+    const solids = [...L.PLATFORMS, stone];
+    if (world.bridge) solids.push(L.BRIDGE);
+    if (!doorOpen) solids.push(L.DOOR);
+    step(me, input, solids, dt);
+
+    if (me.dash > 0 && Math.hypot(me.x - L.WHEEL.x, me.z - L.WHEEL.z) < 1.3) world.bridge = true;
+    const reached = L.CHECKPOINTS.find((c) => L.over(me, c));
+    if (reached) respawn = { x: reached.x, y: reached.y, z: reached.z + 1 };
+    if (me.y < -15) Object.assign(me, respawn, { vy: 0, dash: 0 });
+    return stone.x;
   }
 
   // 15 zpráv za sekundu se vejde do limitu Supabase Free
-  setInterval(() => net.send({ id, role, x: me.x, y: me.y, z: me.z, ry: me.ry }), 66);
-
-  const onGoal = (p) => Math.abs(p.x - GOAL.x) < GOAL.w / 2 && Math.abs(p.z - GOAL.z) < GOAL.d / 2 &&
-    Math.abs(p.y - GOAL.y) < 0.1;
+  setInterval(() => net.send({ id, role, x: me.x, y: me.y, z: me.z, ry: me.ry,
+    t: world.t, frozen: world.frozen, bridge: world.bridge }), 66);
 
   $('lobby').hidden = true;
   $('hud').hidden = false;
+  $('help').textContent = 'WASD chůze · mezerník skok · tažení myší otáčí kameru · ' + (role === 'kotva'
+    ? 'E zastaví kmitající plošinu' : 'E nebo Shift: výpad vpřed');
+  $('win').textContent = 'Prošli jste spolu. Hodiny tikají o kus hlasitěji.';
   document.activeElement.blur();
 
   const DT = 1 / 60;
-  let last = performance.now(), acc = 0;
+  let last = performance.now(), acc = 0, stoneX = L.stoneX(0);
   renderer.setAnimationLoop(() => {
     const now = performance.now();
     const frame = Math.min(0.1, (now - last) / 1000);
     last = now;
-    for (acc += frame; acc >= DT; acc -= DT) update(DT);
-    animateWorld(frame);
+    for (acc += frame; acc >= DT; acc -= DT) stoneX = update(DT);
+    animateWorld(frame, { stoneX, bridge: world.bridge, doorOpen });
 
     figure.position.set(me.x, me.y, me.z);
     figure.rotation.y = me.ry;
@@ -117,8 +148,9 @@ async function start(room, role) {
     }
 
     $('status').textContent = `Místnost ${room} · ${NAMES[role]} · ` + (!peer ? 'čeká se na druhého'
-      : peer.role === role ? 'oba máte stejnou postavu, jeden obnovte stránku' : 'jste oba');
-    $('win').hidden = !(peer && peer.role !== role && onGoal(me) && onGoal(peer.target));
+      : peer.role === role ? 'oba máte stejnou postavu, jeden obnovte stránku' : 'jste oba') + (role !== 'kotva' ? '' : world.frozen > 0 ? ` · zastaveno ${Math.ceil(world.frozen)} s`
+      : world.pause > 0 ? ' · schopnost se nabíjí' : '');
+    $('win').hidden = !(peer && peer.role !== role && me.z < L.FINISH_Z && peer.target.z < L.FINISH_Z);
 
     camera.position.set(
       me.x + Math.sin(yaw) * Math.cos(pitch) * 8,
