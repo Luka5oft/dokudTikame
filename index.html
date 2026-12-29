@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dokud tikáme</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js"}}
+</script>
+</head>
+<body>
+<form id="lobby">
+  <h1>Dokud tikáme</h1>
+  <label>Kód místnosti <input id="room" required maxlength="20" autocomplete="off"></label>
+  <fieldset>
+    <legend>Kdo jsi?</legend>
+    <label><input type="radio" name="role" value="kotva" checked> Kotva (klid a rozvaha)</label>
+    <label><input type="radio" name="role" value="jiskra"> Jiskra (nejdřív koná)</label>
+  </fieldset>
+  <button>Vstoupit do hodin</button>
+  <p id="mode"></p>
+</form>
+<div id="hud" hidden>
+  <div id="status"></div>
+  <div id="help">WASD chůze · mezerník skok · tažení myší otáčí kameru</div>
+  <div id="win" hidden>Oba jste nahoře. Hodiny poprvé tikly.</div>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
